@@ -18,13 +18,14 @@
   #resultats { max-width: 820px; margin: 0 auto; padding: 0 14px; display: flex; flex-direction: column; gap: 6px; }
   #resultats button { font: inherit; font-size: 14px; text-align: left; min-height: 44px; padding: 8px 12px; border-radius: 10px; border: 1px solid #C9BFD9; background: #fff; color: #1E1530; cursor: pointer; }
   #resultats button:hover { border-color: var(--violet); }
+  .version { max-width: 820px; margin: 0 auto; padding: 0 14px 8px; font-size: 11px; color: #5A5266; }
   #etat { max-width: 820px; margin: 0 auto; padding: 6px 14px 10px; font-size: 14px; color: #3D3550; min-height: 1.6em; }
   .affiche { max-width: 820px; margin: 0 auto 32px; padding: 0 10px; }
   svg#carte { width: 100%; height: auto; display: block; box-shadow: 0 2px 16px rgba(0,0,0,.12); }
   @media print {
     @page { size: A4; margin: 0; }
     body { background: #fff; }
-    .barre, #resultats, #etat { display: none; }
+    .barre, #resultats, #etat, .version { display: none; }
     .affiche { max-width: none; padding: 0; margin: 0; }
     svg#carte { width: 210mm; height: 297mm; box-shadow: none; }
   }
@@ -38,16 +39,12 @@
 </form>
 <div id="resultats"></div>
 <div class="barre">
-  <label for="profil" style="font-size:15px">Profil BRouter</label>
-  <select id="profil">
-    <option value="trekking">trekking</option>
-    <option value="safety">safety (petites routes)</option>
-    <option value="fastbike">fastbike (direct)</option>
-  </select>
   <button id="recalc" type="button" class="sec">Recalculer</button>
   <button id="imprimer" type="button" class="sec">Imprimer / PDF</button>
+  <button id="testOverpass" type="button" class="sec">Tester Overpass</button>
 </div>
 <div id="etat" role="status">Chargement…</div>
+<div class="version">Version de la page : 01/12/2026 23:10</div>
 <div class="affiche">
   <svg id="carte" viewBox="0 0 794 1123" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Carte-minute vélo"></svg>
 </div>
@@ -57,8 +54,10 @@
 const VAE = 20, CLASSIQUE = 15;          // km/h
 const MAX_VILLAGES = 15;                  // lieux internes maximum
 const NOMINATIM = "https://nominatim.openstreetmap.org/search";
-const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
+const OVERPASS = ["https://overpass.openstreetmap.fr/api/interpreter"];
+const OVERPASS_DELAI = 60000;   // ms : délai maximum
 const BROUTER = "https://brouter.de/brouter";
+const PROFIL = "trekking";   // profil vélo standard de BRouter
 const C = { violet:"#4B2A7B", vert:"#4E7A26", orange:"#E8772E", jaune:"#F7E39A", texte:"#1E1530", gris:"#5A5266" };
 const BOITE = { x0:150, y0:250, x1:644, y1:770 };   // zone de la commune sur l'affiche
 const CADRE = { x0:110, y0:205, x1:684, y1:830 };   // limite des flèches vers les voisins
@@ -88,18 +87,37 @@ async function chercherCommunes(q) {
 }
 
 /* ================== Données OpenStreetMap (Overpass) ================== */
+// Interroge plusieurs serveurs en même temps et garde la première réponse valable.
 async function overpass(requete) {
-  let derniere;
-  for (const url of OVERPASS) {
+  const t0 = performance.now(), ctrls = [], erreurs = [];
+  const compteur = setInterval(() => etat(`Attente d’Overpass : ${Math.round((performance.now() - t0) / 1000)} s…`), 1000);
+  const essai = (url, attente) => new Promise((ok, ko) => setTimeout(async () => {
+    const hote = new URL(url).host, ctrl = new AbortController(); ctrls.push(ctrl);
+    const minuterie = setTimeout(() => ctrl.abort(), OVERPASS_DELAI);
     try {
-      const r = await fetch(url, { method: "POST", body: "data=" + encodeURIComponent(requete), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
-      if (r.ok) return (await r.json()).elements;
-      derniere = new Error("Overpass HTTP " + r.status);
-    } catch (e) { derniere = e; }
+      // POST en formulaire, exactement comme Overpass Turbo
+      const r = await fetch(url, { method: "POST", signal: ctrl.signal, body: "data=" + encodeURIComponent(requete), headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" } });
+      if (!r.ok) throw new Error(`${hote} : HTTP ${r.status}${r.status === 429 ? " (trop de requêtes)" : r.status === 504 ? " (surchargé)" : ""}`);
+      const j = await r.json();
+      if (j.remark && /runtime error|timed out|out of memory/i.test(j.remark)) throw new Error(`${hote} : ${j.remark}`);
+      ok({ elements: j.elements, hote, secondes: (performance.now() - t0) / 1000 });
+    } catch (e) {
+      ko(e.name === "AbortError" ? new Error(`${hote} : pas de réponse après ${OVERPASS_DELAI / 1000} s`) : e.message.includes(hote) ? e : new Error(`${hote} : ${e.message}`));
+    } finally { clearTimeout(minuterie); }
+  }, attente));
+  try {
+    // les deux premiers serveurs tout de suite, le troisième après 10 s
+    return await Promise.any(OVERPASS.map((url, i) => essai(url, 0).catch(e => { erreurs.push(e.message); throw e; })));
+  } catch {
+    throw new Error("Overpass ne répond pas. " + erreurs.join(" · "));
+  } finally {
+    clearInterval(compteur);
+    ctrls.forEach(c => c.abort());
   }
-  throw derniere;
 }
-
+function lienTurbo(requete) {
+  return "https://overpass-turbo.eu/?Q=" + encodeURIComponent(requete) + "&R";
+}
 function assemblerAnneaux(ways) {
   const eq = (a, b) => Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
   let segs = ways.map(w => w.geometry.map(p => [p.lat, p.lon]));
@@ -131,56 +149,60 @@ function dansPolygone(p, anneaux) {
   return dedans;
 }
 
+let dernierTurbo = null;
 async function chargerCommune(relId) {
-  const cache = store.get("cmv-donnees-" + relId);
-  if (cache && cache.v === 2) return cache;
-  etat("Lecture de la commune dans OpenStreetMap…");
-  const meta = (await overpass(`[out:json][timeout:30];rel(${relId});out tags;`))[0];
-  if (!meta) throw new Error("Commune introuvable");
-  const niveau = meta.tags.admin_level || "8";
-  etat("Lecture des villages, voisins et gares…");
-  const el = await overpass(`[out:json][timeout:120];
+  const cache = store.get("cmi-donnees-" + relId);
+  if (cache && cache.v === 3) return cache;
+  etat("Lecture de la commune, des villages et des voisins dans OpenStreetMap…");
+  // Une seule requête, sans « around » ni calcul de centre (les deux opérations lentes),
+  // délai court pour rester prioritaire sur les serveurs publics.
+  const requete = `[out:json][timeout:25];
 rel(${relId})->.c;
 .c out geom;
 .c map_to_area->.a;
-node(area.a)[place~"^(city|town|village)$"]->.p;
-.p out;
+node(area.a)[place~"^(city|town|village)$"];
+out;
 way(r.c)->.w;
-rel(bw.w)[boundary=administrative][admin_level="${niveau}"]->.n;
-(.n; - .c;)->.n2;
-.n2 out tags center;
-node(r.n2:"admin_centre")->.nac;
-.nac out;
-(.p; .nac;)->.tous;
-node(around.tous:1200)[railway=station];
-out;`);
+rel(bw.w)[boundary=administrative][admin_level~"^([7-9]|10)$"]->.n;
+.n out body;
+node(r.n:"admin_centre")->.ac;
+node(r.n:"label")->.lb;
+(.ac; .lb;);
+out;
+node(area.a)[railway=station];
+out;
+node(around.ac:1500)[railway=station];
+out;`;
+  dernierTurbo = lienTurbo(requete);
+  const { elements: el, hote, secondes } = await overpass(requete);
   const rel = el.find(e => e.type === "relation" && e.id === relId);
+  if (!rel) throw new Error("Commune introuvable");
+  const niveau = rel.tags.admin_level;
   const anneaux = assemblerAnneaux(rel.members.filter(m => m.type === "way" && m.geometry && m.role !== "inner"));
   const centreId = (rel.members.find(m => m.type === "node" && m.role === "admin_centre") || {}).ref;
-  const noeuds = el.filter(e => e.type === "node");
-  const gares = noeuds.filter(n => n.tags && n.tags.railway === "station" && !/subway|light_rail|monorail/.test(n.tags.station || ""))
-                      .map(n => ({ lat: n.lat, lon: n.lon }));
-  const lieuxNodes = noeuds.filter(n => n.tags && n.tags.place && n.tags.name);
+  const noeuds = new Map(el.filter(e => e.type === "node").map(n => [n.id, n]));
+  const centresVoisins = new Set(el.filter(e => e.type === "relation" && e.id !== relId && e.tags && e.tags.admin_level === niveau).flatMap(r => (r.members || []).filter(m => m.type === "node" && m.role === "admin_centre").map(m => m.ref)));
+  const gares = [...noeuds.values()].filter(n => n.tags && n.tags.railway === "station" && !/subway|light_rail|monorail/.test(n.tags.station || "")).map(n => ({ lat: n.lat, lon: n.lon }));
+  const lieuxNodes = [...noeuds.values()].filter(n => n.tags && n.tags.place && n.tags.name);
   const rang = n => ({ city: 3, town: 2, village: 1 }[n.tags.place] || 0) * 1e7 + (parseInt(n.tags.population) || 0);
-  let internes = lieuxNodes.filter(n => /^(city|town|village)$/.test(n.tags.place) && dansPolygone(n, anneaux));
+  let internes = lieuxNodes.filter(n => /^(city|town|village)$/.test(n.tags.place) && !centresVoisins.has(n.id) && dansPolygone(n, anneaux));
   internes.sort((a, b) => (b.id === centreId) - (a.id === centreId) || rang(b) - rang(a));
   internes = internes.slice(0, MAX_VILLAGES);
   if (!internes.length) throw new Error("Aucun village trouvé dans cette commune");
   const centre = internes.find(n => n.id === centreId) || internes[0];
-  const externes = lieuxNodes.filter(n => !dansPolygone(n, anneaux));
-  const voisins = el.filter(e => e.type === "relation" && e.id !== relId && e.center).map(r => {
-    const nomR = r.tags["name:fr"] || r.tags.name;
-    let n = externes.find(x => x.tags.name === r.tags.name || x.tags["name:fr"] === nomR);
-    if (!n) { const proches = externes.filter(x => kmEntre(x, r.center) < 6).sort((a, b) => kmEntre(a, r.center) - kmEntre(b, r.center)); n = proches[0]; }
-    const p = n ? { lat: n.lat, lon: n.lon } : r.center;
-    return { id: "v" + r.id, nom: nomR, lat: p.lat, lon: p.lon };
-  });
+  // voisins = communes de même niveau qui partagent la limite ; leur point = admin_centre, sinon label
+  const voisins = el.filter(e => e.type === "relation" && e.id !== relId && e.tags && e.tags.admin_level === niveau).map(r => {
+    const m = (r.members || []);
+    const ref = (m.find(x => x.type === "node" && x.role === "admin_centre") || m.find(x => x.type === "node" && x.role === "label") || {}).ref;
+    const n = noeuds.get(ref);
+    return n ? { id: "v" + r.id, nom: r.tags["name:fr"] || r.tags.name, lat: n.lat, lon: n.lon } : null;
+  }).filter(Boolean);
   const donnees = {
-    v: 2, relId, nom: meta.tags["name:fr"] || meta.tags.name, anneaux,
+    v: 3, relId, nom: rel.tags["name:fr"] || rel.tags.name, anneaux,
     lieux: internes.map(n => ({ id: "n" + n.id, nom: n.tags["name:fr"] || n.tags.name, lat: n.lat, lon: n.lon, centre: n === centre })),
-    voisins, gares
+    voisins, gares, overpass: { hote, secondes }
   };
-  store.set("cmv-donnees-" + relId, donnees);
+  store.set("cmi-donnees-" + relId, donnees);
   return donnees;
 }
 
@@ -243,7 +265,7 @@ function construire(d) {
     const b = { ...v, ...fin, ang, gare: d.gares.some(g => kmEntre(g, v) < 1.2) };
     sorties.push({ a: o, b, interne: false });
   }
-  return { nom: d.nom, relId: d.relId, lieux, liens, sorties, anneaux: d.anneaux.map(r => r.map(proj)) };
+  return { overpass: d.overpass, nom: d.nom, relId: d.relId, lieux, liens, sorties, anneaux: d.anneaux.map(r => r.map(proj)) };
 }
 
 /* ================== Dessin ================== */
@@ -428,10 +450,11 @@ function dessiner(M, km, source, profil) {
   el("tspan", {}, l1, "• Vélo classique, en "); el("tspan", { "font-weight": 700 }, l1, "gras"); el("tspan", {}, l1, ` : ${CLASSIQUE} km/h`);
   el("text", { x: 330, y: 981, "font-size": 14, fill: C.texte }, svg, `• Vélo à assistance électrique : ${VAE} km/h`);
   const vals = Object.values(source), nb = vals.filter(s => s === "brouter").length;
-  const note = nb === vals.length ? `Distances calculées avec BRouter (profil ${profil}),`
+  const note = nb === vals.length ? "Distances calculées avec BRouter (vélo standard),"
              : nb === 0 ? "Distances estimées (calcul BRouter en attente)," : `Distances BRouter pour ${nb}/${vals.length} tronçons, les autres estimées,`;
   el("text", { x: 330, y: 1009, "font-size": 12, fill: C.gris }, svg, note);
   el("text", { x: 330, y: 1025, "font-size": 12, fill: C.gris }, svg, "données © les contributeurs d’OpenStreetMap.");
+  if (dateCarte) el("text", { x: 330, y: 1045, "font-size": 12, fill: C.gris }, svg, "Carte créée le " + dateCarte.toLocaleDateString("fr-BE", { day: "2-digit", month: "2-digit", year: "numeric" }) + " à " + dateCarte.toLocaleTimeString("fr-BE", { hour: "2-digit", minute: "2-digit" }) + ".");
 }
 
 /* ================== BRouter ================== */
@@ -442,7 +465,7 @@ async function brouterKm(a, b, profil) {
   return Number(j.features[0].properties["track-length"]) / 1000;
 }
 
-let carte = null, jeton = 0;
+let carte = null, jeton = 0, dateCarte = null;
 async function calculerTemps(M, profil, forcer) {
   const moi = ++jeton;
   const troncons = [...M.liens, ...M.sorties];
@@ -464,8 +487,9 @@ async function calculerTemps(M, profil, forcer) {
     dessiner(M, km, source, profil);
     await pause(350);
   }
-  etat(erreurs ? `${M.nom} : ${erreurs} tronçon(s) non calculé(s) par BRouter, temps estimés pour ceux-là.`
-               : `${M.nom} : ${M.lieux.length} lieux, ${M.sorties.length} communes voisines, temps BRouter (profil ${profil}).`);
+  const osm = M.overpass ? ` Données OpenStreetMap reçues en ${M.overpass.secondes.toFixed(1).replace(".", ",")} s (${M.overpass.hote}).` : "";
+  etat(erreurs ? `${M.nom} : ${erreurs} tronçon(s) non calculé(s) par BRouter, temps estimés pour ceux-là.` + osm
+               : `${M.nom} : ${M.lieux.length} lieux, ${M.sorties.length} communes voisines, temps BRouter (vélo standard).` + osm);
 }
 
 /* ================== Interface ================== */
@@ -474,11 +498,19 @@ async function ouvrir(relId) {
   try {
     const d = window.DONNEES_TEST || await chargerCommune(relId);
     carte = construire(d);
+    dateCarte = new Date();
     document.title = `Carte-minute vélo de ${carte.nom}`;
     try { const u = new URL(location.href); u.searchParams.set("rel", relId); u.searchParams.delete("q"); history.replaceState(null, "", u); } catch {}
-    if (window.DONNEES_TEST) { calculerTemps(carte, $("profil").value, false); return; }
-    await calculerTemps(carte, $("profil").value, false);
-  } catch (e) { etat("Erreur : " + e.message + ". Réessayez dans un instant."); }
+    if (window.DONNEES_TEST) { calculerTemps(carte, PROFIL, false); return; }
+    await calculerTemps(carte, PROFIL, false);
+  } catch (e) {
+    etat("Erreur : " + e.message);
+    if (dernierTurbo) {
+      const p = document.createElement("a"); p.href = dernierTurbo; p.target = "_blank"; p.rel = "noopener";
+      p.textContent = " Tester la même requête dans Overpass Turbo";
+      $("etat").appendChild(p);
+    }
+  }
 }
 
 $("recherche").addEventListener("submit", async ev => {
@@ -498,8 +530,29 @@ $("recherche").addEventListener("submit", async ev => {
     }
   } catch (e) { etat("Erreur de recherche : " + e.message); }
 });
-$("profil").addEventListener("change", () => carte && calculerTemps(carte, $("profil").value, false));
-$("recalc").addEventListener("click", () => carte && calculerTemps(carte, $("profil").value, true));
+$("recalc").addEventListener("click", () => carte && calculerTemps(carte, PROFIL, true));
+// Diagnostic : petite requête vers chaque serveur, en GET puis en POST, avec le temps de réponse
+$("testOverpass").addEventListener("click", async () => {
+  const mini = "[out:json][timeout:10];node(1);out;";
+  const lignes = [];
+  const mesurer = async (url, mode) => {
+    const t0 = performance.now(), ctrl = new AbortController(), m = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const r = mode === "GET"
+        ? await fetch(url + "?data=" + encodeURIComponent(mini), { signal: ctrl.signal, cache: "no-store" })
+        : await fetch(url, { method: "POST", signal: ctrl.signal, body: "data=" + encodeURIComponent(mini), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+      await r.text();
+      return `${mode} ${r.ok ? "OK" : "HTTP " + r.status} en ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+    } catch (e) { return `${mode} ${e.name === "AbortError" ? "aucune réponse en 20 s" : "échec (" + e.message + ")"}`; }
+    finally { clearTimeout(m); }
+  };
+  for (const url of OVERPASS) {
+    const hote = new URL(url).host;
+    etat(`Test de ${hote}…`);
+    lignes.push(`${hote} : ${await mesurer(url, "GET")} · ${await mesurer(url, "POST")}`);
+  }
+  etat("Test Overpass — " + lignes.join(" | "));
+});
 $("imprimer").addEventListener("click", () => window.print());
 
 (document.fonts ? document.fonts.ready : Promise.resolve()).then(async () => {
