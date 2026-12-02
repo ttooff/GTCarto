@@ -50,11 +50,10 @@
   <button id="recalc" type="button" class="sec">Recalculer</button>
   <button id="imprimer" type="button" class="sec">Imprimer / PDF</button>
   <button id="testOverpass" type="button" class="sec">Tester Overpass</button>
-  <a href="?demo" class="sec" style="display:inline-flex;align-items:center;min-height:44px;padding:8px 12px;border-radius:10px;border:1px solid #4B2A7B;color:#4B2A7B;font-weight:600;font-size:15px;text-decoration:none">Démo sans serveur</a>
 </div>
 <div id="etat" role="status">Chargement…</div>
 <div id="bandeau" hidden><span></span><button id="terminer" type="button">Terminer</button></div>
-<div class="version">Version de la page : 02/12/2026 14:33</div>
+<div class="version">Version de la page : 02/12/2026 14:35</div>
 <div class="affiche">
   <svg id="carte" viewBox="0 0 794 1123" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Carte-minute vélo"></svg>
 </div>
@@ -488,9 +487,6 @@ function dessiner(M, km, source, profil) {
   if (dateCarte) el("text", { x: 330, y: 1045, "font-size": 12, fill: C.gris }, svg, "Carte créée le " + dateCarte.toLocaleDateString("fr-BE", { day: "2-digit", month: "2-digit", year: "numeric" }) + " à " + dateCarte.toLocaleTimeString("fr-BE", { hour: "2-digit", minute: "2-digit" }) + ".");
 }
 
-/* ================== Données de démonstration ================== */
-const DEMO = {"v": 2, "relId": "demo", "nom": "Waremme (démo)", "anneaux": [[{"lat": 50.722, "lon": 5.22}, {"lat": 50.726, "lon": 5.25}, {"lat": 50.724, "lon": 5.29}, {"lat": 50.732, "lon": 5.312}, {"lat": 50.725, "lon": 5.33}, {"lat": 50.708, "lon": 5.318}, {"lat": 50.69, "lon": 5.305}, {"lat": 50.672, "lon": 5.31}, {"lat": 50.66, "lon": 5.296}, {"lat": 50.668, "lon": 5.27}, {"lat": 50.675, "lon": 5.245}, {"lat": 50.672, "lon": 5.22}, {"lat": 50.69, "lon": 5.215}, {"lat": 50.705, "lon": 5.212}, {"lat": 50.722, "lon": 5.22}]], "lieux": [{"id": "n0", "nom": "Waremme", "lat": 50.697, "lon": 5.255, "centre": true}, {"id": "n1", "nom": "Bettincourt", "lat": 50.712, "lon": 5.232, "centre": false}, {"id": "n2", "nom": "Oleye", "lat": 50.714, "lon": 5.281, "centre": false}, {"id": "n3", "nom": "Lantremange", "lat": 50.72, "lon": 5.312, "centre": false}, {"id": "n4", "nom": "Grand-Axhe", "lat": 50.683, "lon": 5.233, "centre": false}, {"id": "n5", "nom": "Bleret", "lat": 50.6895, "lon": 5.2879, "centre": false}, {"id": "n6", "nom": "Bovenistier", "lat": 50.669, "lon": 5.292, "centre": false}], "voisins": [{"id": "v0", "nom": "Berloz", "lat": 50.702, "lon": 5.213}, {"id": "v1", "nom": "Gingelom", "lat": 50.748, "lon": 5.135}, {"id": "v2", "nom": "Hannut", "lat": 50.672, "lon": 5.078}, {"id": "v3", "nom": "Geer", "lat": 50.668, "lon": 5.172}, {"id": "v4", "nom": "Faimes", "lat": 50.665, "lon": 5.262}, {"id": "v5", "nom": "Donceel", "lat": 50.648, "lon": 5.318}, {"id": "v6", "nom": "Remicourt", "lat": 50.68, "lon": 5.325}, {"id": "v7", "nom": "Oreye", "lat": 50.728, "lon": 5.357}, {"id": "v8", "nom": "Crisnée", "lat": 50.717, "lon": 5.398}], "gares": [{"lat": 50.693, "lon": 5.252}, {"lat": 50.687, "lon": 5.29}, {"lat": 50.679, "lon": 5.326}]};
-
 /* ================== Édition des liaisons ================== */
 const edition = { actif: false, sel: null };
 const cleEdition = relId => "cmi-liaisons-" + relId;
@@ -570,7 +566,6 @@ function redessiner() { if (carte && carte.km) dessiner(carte, carte.km, carte.s
 
 /* ================== BRouter ================== */
 async function brouterKm(a, b, profil) {
-  if (window.DONNEES_TEST === DEMO) throw new Error("démo");
   const url = `${BROUTER}?lonlats=${a.lon},${a.lat}|${b.lon},${b.lat}&profile=${profil}&alternativeidx=0&format=geojson`;
   const r = await fetch(url); if (!r.ok) throw new Error("HTTP " + r.status);
   const j = await r.json();
@@ -693,8 +688,6 @@ $("imprimer").addEventListener("click", () => window.print());
 (document.fonts ? document.fonts.ready : Promise.resolve()).then(async () => {
   const p = new URLSearchParams(location.search);
   if (window.DONNEES_TEST) return ouvrir(window.DONNEES_TEST.relId);
-  // ?demo : données d'exemple intégrées, sans Overpass ni BRouter (pour tester l'affichage et l'édition)
-  if (p.has("demo")) { window.DONNEES_TEST = DEMO; return ouvrir("demo"); }
   if (p.get("rel")) return ouvrir(Number(p.get("rel")));
   const q = p.get("q") || "Waremme, Belgique";
   $("q").value = q.split(",")[0];
