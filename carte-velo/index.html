@@ -39,12 +39,14 @@
 </form>
 <div id="resultats"></div>
 <div class="barre">
+  <button id="editer" type="button" class="sec" aria-pressed="false">Modifier les liaisons</button>
+  <button id="reinit" type="button" class="sec" hidden>Liaisons automatiques</button>
   <button id="recalc" type="button" class="sec">Recalculer</button>
   <button id="imprimer" type="button" class="sec">Imprimer / PDF</button>
   <button id="testOverpass" type="button" class="sec">Tester Overpass</button>
 </div>
 <div id="etat" role="status">Chargement…</div>
-<div class="version">Version de la page : 01/12/2026 23:18</div>
+<div class="version">Version de la page : 02/12/2026 14:24</div>
 <div class="affiche">
   <svg id="carte" viewBox="0 0 794 1123" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Carte-minute vélo"></svg>
 </div>
@@ -265,7 +267,7 @@ function construire(d) {
     const b = { ...v, ...fin, ang, gare: d.gares.some(g => kmEntre(g, v) < 1.2) };
     sorties.push({ a: o, b, interne: false });
   }
-  return { overpass: d.overpass, nom: d.nom, relId: d.relId, lieux, liens, sorties, anneaux: d.anneaux.map(r => r.map(proj)) };
+  return { overpass: d.overpass, nom: d.nom, relId: d.relId, lieux, liens, sorties, voisinsB: sorties.map(s => s.b), anneaux: d.anneaux.map(r => r.map(proj)) };
 }
 
 /* ================== Dessin ================== */
@@ -390,7 +392,9 @@ function dessiner(M, km, source, profil) {
     placerNom(t, l.x, l.y, (l.centre ? 13 : 10) + 6, pref, taille, l.gare);
   }
   // 2) noms des communes voisines (au bout des flèches)
+  const dejaNommes = new Set();
   for (const s of M.sorties) {
+    if (dejaNommes.has(s.b.id)) continue; dejaNommes.add(s.b.id);
     const t = el("text", { "font-size": fsVoisin, "font-weight": 700, fill: C.vert, stroke: "#fff", "stroke-width": 4, "paint-order": "stroke" }, svg, s.b.nom);
     placerNom(t, s.b.x, s.b.y, 12, s.b.ang, fsVoisin, s.b.gare);
   }
@@ -470,8 +474,67 @@ function dessiner(M, km, source, profil) {
              : nb === 0 ? "Distances estimées (calcul BRouter en attente)," : `Distances BRouter pour ${nb}/${vals.length} tronçons, les autres estimées,`;
   el("text", { x: 330, y: 1009, "font-size": 12, fill: C.gris }, svg, note);
   el("text", { x: 330, y: 1025, "font-size": 12, fill: C.gris }, svg, "données © les contributeurs d’OpenStreetMap.");
+  if (edition.actif) calqueEdition(M);
   if (dateCarte) el("text", { x: 330, y: 1045, "font-size": 12, fill: C.gris }, svg, "Carte créée le " + dateCarte.toLocaleDateString("fr-BE", { day: "2-digit", month: "2-digit", year: "numeric" }) + " à " + dateCarte.toLocaleTimeString("fr-BE", { hour: "2-digit", minute: "2-digit" }) + ".");
 }
+
+/* ================== Édition des liaisons ================== */
+const edition = { actif: false, sel: null };
+const cleEdition = relId => "cmi-liaisons-" + relId;
+const paire = (a, b) => [a.id, b.id].sort().join("|");
+
+function sauverLiaisons(M) {
+  store.set(cleEdition(M.relId), { liens: M.liens.map(l => [l.a.id, l.b.id]), sorties: M.sorties.map(s => [s.a.id, s.b.id]) });
+}
+function appliquerLiaisons(M) {
+  const memo = store.get(cleEdition(M.relId));
+  if (!memo) return false;
+  const lieu = new Map(M.lieux.map(l => [l.id, l])), voisin = new Map(M.voisinsB.map(v => [v.id, v]));
+  M.liens = memo.liens.filter(([a, b]) => lieu.has(a) && lieu.has(b)).map(([a, b]) => ({ a: lieu.get(a), b: lieu.get(b), interne: true }));
+  M.sorties = memo.sorties.filter(([a, v]) => lieu.has(a) && voisin.has(v)).map(([a, v]) => ({ a: lieu.get(a), b: voisin.get(v), interne: false }));
+  return true;
+}
+function basculer(p, q) {
+  const M = carte;
+  const estVoisin = x => M.voisinsB.includes(x);
+  if (estVoisin(p) && estVoisin(q)) { etat("Deux communes voisines ne peuvent pas être reliées : choisissez au moins un village de la commune."); return; }
+  let msg;
+  if (!estVoisin(p) && !estVoisin(q)) {
+    const i = M.liens.findIndex(l => paire(l.a, l.b) === paire(p, q));
+    if (i >= 0) { M.liens.splice(i, 1); msg = `Liaison ${p.nom} – ${q.nom} supprimée.`; }
+    else { M.liens.push({ a: p, b: q, interne: true }); msg = `Liaison ${p.nom} – ${q.nom} ajoutée.`; }
+  } else {
+    const village = estVoisin(p) ? q : p, v = estVoisin(p) ? p : q;
+    const i = M.sorties.findIndex(s => s.a === village && s.b === v);
+    if (i >= 0) { M.sorties.splice(i, 1); msg = `Flèche ${village.nom} → ${v.nom} supprimée.`; }
+    else { M.sorties.push({ a: village, b: v, interne: false }); msg = `Flèche ${village.nom} → ${v.nom} ajoutée.`; }
+  }
+  sauverLiaisons(M);
+  $("reinit").hidden = false;
+  calculerTemps(M, PROFIL, false).then(() => { if (edition.actif && !edition.sel) etat(msg + " Touchez une autre paire, ou « Terminer ».") });
+  etat(msg);
+}
+function calqueEdition(M) {
+  const g = el("g");
+  // communes voisines sans flèche : nom grisé, pour pouvoir les relier
+  const relies = new Set(M.sorties.map(s => s.b.id));
+  for (const v of M.voisinsB) if (!relies.has(v.id))
+    el("text", { x: v.x, y: v.y - 14, "text-anchor": "middle", "font-size": 14, "font-weight": 700, fill: C.vert, opacity: 0.5 }, g, v.nom);
+  const cibles = [...M.lieux.map(l => ({ o: l, r: l.centre ? 13 : 10 })), ...M.voisinsB.map(v => ({ o: v, r: 8 }))];
+  for (const { o, r } of cibles) {
+    const choisi = edition.sel === o;
+    el("circle", { cx: o.x, cy: o.y, r: r + 7, fill: "none", stroke: choisi ? C.orange : C.violet, "stroke-width": choisi ? 5 : 1.5, "stroke-dasharray": choisi ? "" : "3 3", opacity: choisi ? 1 : 0.7 }, g);
+    const zone = el("circle", { cx: o.x, cy: o.y, r: 24, fill: "#000", "fill-opacity": 0, style: "cursor:pointer", role: "button", tabindex: 0, "aria-label": o.nom }, g);
+    const agir = () => {
+      if (!edition.sel) { edition.sel = o; etat(`${o.nom} choisi : touchez l’autre extrémité de la liaison.`); redessiner(); }
+      else if (edition.sel === o) { edition.sel = null; etat("Choix annulé."); redessiner(); }
+      else { const p = edition.sel; edition.sel = null; basculer(p, o); }
+    };
+    zone.addEventListener("click", agir);
+    zone.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); agir(); } });
+  }
+}
+function redessiner() { if (carte && carte.km) dessiner(carte, carte.km, carte.source, PROFIL); }
 
 /* ================== BRouter ================== */
 async function brouterKm(a, b, profil) {
@@ -490,6 +553,7 @@ async function calculerTemps(M, profil, forcer) {
   const cleCache = `cmv-km-${M.relId}-${profil}`;
   const memo = (!forcer && store.get(cleCache)) || {};
   for (const k in memo) if (k in km) { km[k] = memo[k]; source[k] = "brouter"; }
+  M.km = km; M.source = source;
   dessiner(M, km, source, profil);
   let erreurs = 0, i = 0;
   for (const l of troncons) {
@@ -514,6 +578,9 @@ async function ouvrir(relId) {
   try {
     const d = window.DONNEES_TEST || await chargerCommune(relId);
     carte = construire(d);
+    const modifiee = appliquerLiaisons(carte);
+    edition.sel = null;
+    $("reinit").hidden = !modifiee;
     dateCarte = new Date();
     document.title = `Carte-minute vélo de ${carte.nom}`;
     try { const u = new URL(location.href); u.searchParams.set("rel", relId); u.searchParams.delete("q"); history.replaceState(null, "", u); } catch {}
@@ -545,6 +612,21 @@ $("recherche").addEventListener("submit", async ev => {
       $("resultats").appendChild(b);
     }
   } catch (e) { etat("Erreur de recherche : " + e.message); }
+});
+$("editer").addEventListener("click", () => {
+  if (!carte) return;
+  edition.actif = !edition.actif; edition.sel = null;
+  $("editer").textContent = edition.actif ? "Terminer" : "Modifier les liaisons";
+  $("editer").setAttribute("aria-pressed", edition.actif);
+  etat(edition.actif ? "Mode édition : touchez un village, puis un autre village ou le bout d’une flèche verte. La liaison est ajoutée si elle n’existe pas, supprimée si elle existe."
+                     : `${carte.nom} : liaisons enregistrées sur cet appareil.`);
+  redessiner();
+});
+$("reinit").addEventListener("click", () => {
+  if (!carte) return;
+  try { localStorage.removeItem(cleEdition(carte.relId)); } catch {}
+  edition.actif = false; edition.sel = null; $("editer").textContent = "Modifier les liaisons";
+  ouvrir(carte.relId);
 });
 $("recalc").addEventListener("click", () => carte && calculerTemps(carte, PROFIL, true));
 // Diagnostic : petite requête vers chaque serveur, en GET puis en POST, avec le temps de réponse
