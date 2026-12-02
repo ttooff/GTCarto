@@ -21,11 +21,17 @@
   .version { max-width: 820px; margin: 0 auto; padding: 0 14px 8px; font-size: 11px; color: #5A5266; }
   #etat { max-width: 820px; margin: 0 auto; padding: 6px 14px 10px; font-size: 14px; color: #3D3550; min-height: 1.6em; }
   .affiche { max-width: 820px; margin: 0 auto 32px; padding: 0 10px; }
-  svg#carte { width: 100%; height: auto; display: block; box-shadow: 0 2px 16px rgba(0,0,0,.12); }
+  svg#carte { width: 100%; height: auto; display: block; box-shadow: 0 2px 16px rgba(0,0,0,.12); touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+  body.edition svg#carte { cursor: pointer; }
+  #bandeau { position: fixed; left: 8px; right: 8px; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 10; max-width: 804px; margin: 0 auto; display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 14px; background: #2E1A4D; color: #fff; font-size: 15px; line-height: 1.35; box-shadow: 0 4px 18px rgba(0,0,0,.3); }
+  #bandeau[hidden] { display: none; }
+  #bandeau span { flex: 1; }
+  #bandeau button { font: inherit; font-weight: 700; min-height: 44px; padding: 8px 14px; border-radius: 10px; border: none; background: #E8772E; color: #fff; }
+  body.edition .affiche { margin-bottom: 110px; }
   @media print {
     @page { size: A4; margin: 0; }
     body { background: #fff; }
-    .barre, #resultats, #etat, .version { display: none; }
+    .barre, #resultats, #etat, .version, #bandeau { display: none !important; }
     .affiche { max-width: none; padding: 0; margin: 0; }
     svg#carte { width: 210mm; height: 297mm; box-shadow: none; }
   }
@@ -46,7 +52,8 @@
   <button id="testOverpass" type="button" class="sec">Tester Overpass</button>
 </div>
 <div id="etat" role="status">Chargement…</div>
-<div class="version">Version de la page : 02/12/2026 14:24</div>
+<div id="bandeau" hidden><span></span><button id="terminer" type="button">Terminer</button></div>
+<div class="version">Version de la page : 02/12/2026 14:29</div>
 <div class="affiche">
   <svg id="carte" viewBox="0 0 794 1123" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Carte-minute vélo"></svg>
 </div>
@@ -67,6 +74,8 @@ const CADRE = { x0:110, y0:205, x1:684, y1:830 };   // limite des flèches vers 
 /* ================== Outils ================== */
 const $ = id => document.getElementById(id);
 const etat = t => { $("etat").textContent = t; };
+// consignes du mode édition : ligne d'état + bandeau fixe en bas (que BRouter n'écrase pas)
+const info = t => { etat(t); const b = $("bandeau"); if (b) b.querySelector("span").textContent = t; };
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } },
@@ -497,7 +506,7 @@ function appliquerLiaisons(M) {
 function basculer(p, q) {
   const M = carte;
   const estVoisin = x => M.voisinsB.includes(x);
-  if (estVoisin(p) && estVoisin(q)) { etat("Deux communes voisines ne peuvent pas être reliées : choisissez au moins un village de la commune."); return; }
+  if (estVoisin(p) && estVoisin(q)) { info("Deux communes voisines ne peuvent pas être reliées : choisissez au moins un village de la commune."); return; }
   let msg;
   if (!estVoisin(p) && !estVoisin(q)) {
     const i = M.liens.findIndex(l => paire(l.a, l.b) === paire(p, q));
@@ -511,29 +520,48 @@ function basculer(p, q) {
   }
   sauverLiaisons(M);
   $("reinit").hidden = false;
-  calculerTemps(M, PROFIL, false).then(() => { if (edition.actif && !edition.sel) etat(msg + " Touchez une autre paire, ou « Terminer ».") });
-  etat(msg);
+  calculerTemps(M, PROFIL, false).then(() => { if (edition.actif && !edition.sel) info(msg + " Touchez une autre paire, ou « Terminer ».") });
+  info(msg);
 }
+function choisirCible(o) {
+  if (!o) return;
+  if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
+  if (!edition.sel) { edition.sel = o; info(`${o.nom} choisi : touchez l’autre extrémité de la liaison.`); redessiner(); }
+  else if (edition.sel === o) { edition.sel = null; info("Choix annulé."); redessiner(); }
+  else { const p = edition.sel; edition.sel = null; basculer(p, o); }
+}
+function ciblesEdition(M) { return [...M.lieux.map(l => ({ o: l, r: l.centre ? 13 : 10 })), ...M.voisinsB.map(v => ({ o: v, r: 8 }))]; }
 function calqueEdition(M) {
   const g = el("g");
   // communes voisines sans flèche : nom grisé, pour pouvoir les relier
   const relies = new Set(M.sorties.map(s => s.b.id));
   for (const v of M.voisinsB) if (!relies.has(v.id))
-    el("text", { x: v.x, y: v.y - 14, "text-anchor": "middle", "font-size": 14, "font-weight": 700, fill: C.vert, opacity: 0.5 }, g, v.nom);
-  const cibles = [...M.lieux.map(l => ({ o: l, r: l.centre ? 13 : 10 })), ...M.voisinsB.map(v => ({ o: v, r: 8 }))];
-  for (const { o, r } of cibles) {
+    el("text", { x: v.x, y: v.y - 14, "text-anchor": "middle", "font-size": 14, "font-weight": 700, fill: C.vert, opacity: 0.5, "pointer-events": "none" }, g, v.nom);
+  for (const { o, r } of ciblesEdition(M)) {
     const choisi = edition.sel === o;
-    el("circle", { cx: o.x, cy: o.y, r: r + 7, fill: "none", stroke: choisi ? C.orange : C.violet, "stroke-width": choisi ? 5 : 1.5, "stroke-dasharray": choisi ? "" : "3 3", opacity: choisi ? 1 : 0.7 }, g);
-    const zone = el("circle", { cx: o.x, cy: o.y, r: 24, fill: "#000", "fill-opacity": 0, style: "cursor:pointer", role: "button", tabindex: 0, "aria-label": o.nom }, g);
-    const agir = () => {
-      if (!edition.sel) { edition.sel = o; etat(`${o.nom} choisi : touchez l’autre extrémité de la liaison.`); redessiner(); }
-      else if (edition.sel === o) { edition.sel = null; etat("Choix annulé."); redessiner(); }
-      else { const p = edition.sel; edition.sel = null; basculer(p, o); }
-    };
-    zone.addEventListener("click", agir);
-    zone.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); agir(); } });
+    if (choisi) el("circle", { cx: o.x, cy: o.y, r: r + 12, fill: C.orange, "fill-opacity": 0.25, "pointer-events": "none" }, g);
+    el("circle", { cx: o.x, cy: o.y, r: r + 7, fill: "none", stroke: choisi ? C.orange : C.violet, "stroke-width": choisi ? 5 : 1.5, "stroke-dasharray": choisi ? "" : "3 3", opacity: choisi ? 1 : 0.7, "pointer-events": "none" }, g);
+    // cible pour le clavier (le toucher et la souris passent par le gestionnaire de la carte)
+    const zone = el("circle", { cx: o.x, cy: o.y, r: r + 7, fill: "none", "pointer-events": "none", role: "button", tabindex: 0, "aria-label": o.nom }, g);
+    zone.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choisirCible(o); } });
   }
 }
+// Toucher / clic : on prend le village ou le bout de flèche le plus proche du doigt,
+// dans un rayon d'environ 28 px à l'écran, quelle que soit la taille de la carte.
+svg.addEventListener("click", ev => {
+  if (!edition.actif || !carte) return;
+  const ctm = svg.getScreenCTM(); if (!ctm) return;
+  const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ctm.inverse());
+  const echelle = svg.getBoundingClientRect().width / 794;
+  const seuil = Math.max(28 / echelle, 24);
+  let best = null;
+  for (const { o } of ciblesEdition(carte)) {
+    const d = Math.hypot(o.x - p.x, o.y - p.y);
+    if (d <= seuil && (!best || d < best.d)) best = { o, d };
+  }
+  if (best) choisirCible(best.o);
+  else if (edition.sel) { edition.sel = null; info("Choix annulé : touchez un village."); redessiner(); }
+});
 function redessiner() { if (carte && carte.km) dessiner(carte, carte.km, carte.source, PROFIL); }
 
 /* ================== BRouter ================== */
@@ -613,19 +641,23 @@ $("recherche").addEventListener("submit", async ev => {
     }
   } catch (e) { etat("Erreur de recherche : " + e.message); }
 });
-$("editer").addEventListener("click", () => {
+function basculerEdition() {
   if (!carte) return;
   edition.actif = !edition.actif; edition.sel = null;
+  document.body.classList.toggle("edition", edition.actif);
+  $("bandeau").hidden = !edition.actif;
   $("editer").textContent = edition.actif ? "Terminer" : "Modifier les liaisons";
   $("editer").setAttribute("aria-pressed", edition.actif);
-  etat(edition.actif ? "Mode édition : touchez un village, puis un autre village ou le bout d’une flèche verte. La liaison est ajoutée si elle n’existe pas, supprimée si elle existe."
+  info(edition.actif ? "Touchez un village, puis un autre village ou le bout d’une flèche verte : la liaison est ajoutée, ou supprimée si elle existe."
                      : `${carte.nom} : liaisons enregistrées sur cet appareil.`);
   redessiner();
-});
+}
+$("editer").addEventListener("click", basculerEdition);
+$("terminer").addEventListener("click", basculerEdition);
 $("reinit").addEventListener("click", () => {
   if (!carte) return;
   try { localStorage.removeItem(cleEdition(carte.relId)); } catch {}
-  edition.actif = false; edition.sel = null; $("editer").textContent = "Modifier les liaisons";
+  if (edition.actif) basculerEdition();
   ouvrir(carte.relId);
 });
 $("recalc").addEventListener("click", () => carte && calculerTemps(carte, PROFIL, true));
